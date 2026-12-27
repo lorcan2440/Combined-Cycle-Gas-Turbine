@@ -74,7 +74,7 @@ class CombinedCycleGasTurbine:
     _DEF_N_C_STEAM = 0.85  # isentropic efficiency of steam pump
     _DEF_N_T_STEAM = 0.85  # isentropic efficiency of steam turbine
     _DEF_HRSG_F = 1.0  # F-factor for cross-flow heat exchanger in HRSG
-    _DEF_HRSG_UA = 5e6
+    _DEF_HRSG_UA = 5e6  # overall heat transfer coefficient times wall area of HRSG HX
     # process limits
     _DEF_MAX_T7 = 1600 + 273  # maximum gas turbine inlet temperature (1600 C)
     _DEF_MAX_T3 = 620 + 273  # maximum steam turbine inlet temperature (620 C)
