@@ -1,14 +1,16 @@
-from matplotlib import pyplot as plt
-import numpy as np
-import CoolProp as CP
-from CoolProp.CoolProp import PropsSI
-from CoolPlot.Plot import PropertyPlot
-from scipy.optimize import fsolve
-from scipy.interpolate import interp1d
-
+# built-ins
 import warnings
 import re
 import logging
+
+# external libraries
+from matplotlib import pyplot as plt
+import numpy as np
+from CoolProp.CoolProp import PropsSI
+from coolplot import PropertyDiagram
+from coolplot.render.mpl import MatplotlibRenderer
+from scipy.optimize import fsolve
+
 
 plt.style.use(r"C:\LibsAndApps\Python config files\proplot_style.mplstyle")
 
@@ -24,6 +26,28 @@ logging.basicConfig(
 
 
 class CombinedCycleGasTurbine:
+
+    # the steam stream flows through four key points:
+    # 1 - pump inlet = condenser outlet
+    # 2 - heat recovery steam generator (HRSG) steam inlet (cold side) = pump outlet
+    # 3 - HRSG steam outlet (hot side) = steam turbine inlet
+    # 4 - steam turbine outlet = condenser inlet
+
+    # the gas stream flows through five key points:
+    # 5 - gas compressor inlet, where it enters the system
+    # 6 - gas compressor outlet = combustor inlet
+    # 7 - combustor outlet = gas turbine inlet
+    # 8 - gas turbine outlet = heat recovery steam generator (HRSG) gas inlet (hot side)
+    # 9 - HRSG gas outlet (cold side), where it leaves the system
+
+    # symbols for physical quantities
+    # P = pressure
+    # T = temperature
+    # M_dot = mass flow rate
+    # Q = heat transfer rate
+    # H = specific enthalpy
+    # S = specific entropy
+    # Ex = specific exergy
 
     # default constants - can be overridden by passing with kwargs
     # pass with lower case letters - e.g. {p_5: 1.1e5}
@@ -42,15 +66,15 @@ class CombinedCycleGasTurbine:
     # heat input source
     _DEF_Q_67 = 1.0453e9
     # component properties
-    _DEF_R_P_COMP = 23
-    _DEF_R_P_TURB = 20.9186
-    _DEF_R_P_PUMP = 1000
-    _DEF_N_C_GAS = 0.85
-    _DEF_N_T_GAS = 0.85
-    _DEF_N_C_STEAM = 0.85
-    _DEF_N_T_STEAM = 0.85
-    _DEF_HRSG_F = 1.0
-    _DEF_HRSG_UA = 5e6 #8.572e6
+    _DEF_R_P_COMP = 23  # pressure ratio of compressor
+    _DEF_R_P_TURB = 20.9186  # pressure ratio of turbines
+    _DEF_R_P_PUMP = 1000  # pressure ratio of pump
+    _DEF_N_C_GAS = 0.85  # isentropic efficiency of gas compressor
+    _DEF_N_T_GAS = 0.85  # isentropic efficiency of gas turbine
+    _DEF_N_C_STEAM = 0.85  # isentropic efficiency of steam pump
+    _DEF_N_T_STEAM = 0.85  # isentropic efficiency of steam turbine
+    _DEF_HRSG_F = 1.0  # F-factor for cross-flow heat exchanger in HRSG
+    _DEF_HRSG_UA = 5e6
     # process limits
     _DEF_MAX_T7 = 1600 + 273  # maximum gas turbine inlet temperature (1600 C)
     _DEF_MAX_T3 = 620 + 273  # maximum steam turbine inlet temperature (620 C)
@@ -82,7 +106,7 @@ class CombinedCycleGasTurbine:
         - `p_5` (float, default = 101325): the pressure at point 5 (gas cycle compressor inlet), in Pa
         - `T_5` (float, default = 293.15): the temperature at point 5 (gas cycle compressor inlet), in K
         - `p_1` (float, default = 0.04 * 101325): the pressure at point 1 (steam cycle pump inlet), in Pa
-        - `T_1` (float, default = 280): the temperature at point 1 (steam cycle pump inlet), in K
+        - `T_1` (float, default = 297.9): the temperature at point 1 (steam cycle pump inlet), in K
         #### Fluids
         - `gas_fluid` (str, default = "air"): the gas fluid used in the gas turbine
         - `m_dot_gas` (float, default = 1.0559e3): the mass flow rate in the gas cycle, in kg/s
@@ -97,9 +121,9 @@ class CombinedCycleGasTurbine:
         - `n_c_gas` (float, default = 0.85): the isentropic efficiency of the gas cycle compressor
         - `n_t_gas` (float, default = 0.85): the isentropic efficiency of the gas cycle turbine
         - `n_c_steam` (float, default = 0.85): the isentropic efficiency of the steam cycle pump
-        - `n_t_steam` (float, default = 0.8): the isentropic efficiency of the steam cycle turbine
+        - `n_t_steam` (float, default = 0.85): the isentropic efficiency of the steam cycle turbine
         - `hrsg_f` (float, default = 1.0): the F-factor of the HRSG heat exchanger
-        - `hrsg_ua` (float, default = 7.5759535e6): the overall heat transfer coefficient
+        - `hrsg_ua` (float, default = 5e6): the overall heat transfer coefficient
         times surface area of the HRSG, in W/K
         #### Process limits
         - `max_T7` (float, default = 1873): the maximum gas turbine inlet temperature, in K
@@ -107,6 +131,10 @@ class CombinedCycleGasTurbine:
         - `min_x4` (float, default = 0.90): the minimum dryness fraction at the steam turbine outlet
         - `max_p_hrsg_steam` (float, default = 200 * 101325): the maximum steam pressure in the HRSG, in Pa
         - `min_p_cond` (float, default = 0.0061 * 101325): the minimum condenser pressure, in Pa
+        
+        NOTE: Defaults come from the class-level `_DEF_...` attributes. Matching keyword
+        arguments override them for this instance; unrecognised keyword arguments are ignored.
+        NOTE: `max_T7` and `max_T3` are stored as attributes but are not currently used by the model.
         """
         def_items = self.__class__.__dict__.items()
         def_items = filter(lambda item: item[0].startswith("_DEF_"), def_items)
@@ -531,7 +559,7 @@ class CombinedCycleGasTurbine:
         ax1.set_xlabel("Specific entropy s, J / K / kg")
         ax1.set_ylabel("Temperature T, K")
         ax1.legend()
-        ax1.set_title("Gas Cycle: $ \eta = $ " + f"{self.eta_gas_th :.2%}")
+        ax1.set_title(r"Gas Cycle: $ \eta = $ " + f"{self.eta_gas_th :.2%}")
 
         # ax2: T-s diagram (steam turbine)
         s_range_steam = np.linspace(self.s_1, self.s_3, 100)
@@ -617,19 +645,40 @@ class CombinedCycleGasTurbine:
         )
 
         # plot T-s diagram of steam using CoolProp
-        pp = PropertyPlot("water", "TS", axis=ax2, unit_system="SI")
-        pp.calc_isolines(CP.iP, iso_range=[1e3, 1e7], num=10)  # isobars
-        pp.calc_isolines(
-            CP.iQ, iso_range=[0, 1], num=6
-        )  # equal dryness fraction (quality) lines
-        pp.draw()
+        diagram = PropertyDiagram("water", "Ts", units="SI")
+        diagram.set_lines("p", range=(1e3, 1e7), num=10)
+        diagram.set_lines("Q", range=(0, 1), num=6)
+        renderer = MatplotlibRenderer(ax=ax2)
+        renderer.sync(diagram.update_scene())
 
         ax2.set_xlim(0, self.s_4 * 1.1)
         ax2.set_ylim(self.T_1 - 50, self.T_3 + 50)
         ax2.set_xlabel("Specific entropy s, J / K / kg")
         ax2.set_ylabel("Temperature T, K")
         ax2.legend()
-        ax2.set_title("Steam Cycle: $ \eta = $ " + f"{self.eta_steam_th :.2%}")
+        ax2.set_title(r"Steam Cycle: $ \eta = $ " + f"{self.eta_steam_th :.2%}")
+
+        for label, style_label in (
+            (ax2.xaxis.label, ax1.xaxis.label),
+            (ax2.yaxis.label, ax1.yaxis.label),
+            (ax2.title, ax1.title),
+        ):
+            label.set_fontproperties(style_label.get_fontproperties())
+            label.set_color(style_label.get_color())
+            label.set_parse_math(style_label.get_parse_math())
+            label.set_usetex(style_label.get_usetex())
+
+        for labels, style_labels in (
+            (ax2.get_xticklabels(), ax1.get_xticklabels()),
+            (ax2.get_yticklabels(), ax1.get_yticklabels()),
+        ):
+            if style_labels:
+                style_label = style_labels[0]
+                for label in labels:
+                    label.set_fontproperties(style_label.get_fontproperties())
+                    label.set_color(style_label.get_color())
+                    label.set_parse_math(style_label.get_parse_math())
+                    label.set_usetex(style_label.get_usetex())
 
         fig.suptitle("Combined cycle gas turbine T-s diagrams")
         fig.tight_layout()

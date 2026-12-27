@@ -1,0 +1,5 @@
+matplotlib
+numpy
+CoolProp
+CoolPlot
+scipy
