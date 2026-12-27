@@ -3,7 +3,7 @@ A model of a combined cycle gas turbine, with state, energy and exergy analysis.
 ![image](https://github.com/user-attachments/assets/8003bdcb-7411-4448-86c1-e8962ac5c84e)
 
 The gas cycle side runs an air-standard Brayton cycle, with an isobaric combustor.
-The steam cycle side runs a superheated Rankine cycle, with a heat recovery steam generator (HRSG) exchanging heat from the gas to the steam.
+The steam cycle side runs a superheated Rankine cycle, with a heat recovery steam generator (HRSG) exchanging heat from the gas to the steam (coarsely modelled as a cross-flow heat exchanger with an F-factor).
 The gas outlet of the HRSG is exhausted to the atmosphere, and the heat rejected from the steam condenser is lost.
 
 CoolProp is used to model accurate fluid properties at varying temperatures, pressures and states.
@@ -28,7 +28,7 @@ Done:
 
 To do:
 
-- [ ] Account for fuel in the gas cycle, model the combustion accurately
+- [ ] Account for fuel in the gas cycle, model the combustion thermochemistry accurately
 - [ ] Show the energy and exergy flows as a Sankey diagram instead of a pie chart
 - [ ] Add reheat stages in the gas and/or steam cycle
 - [ ] Add recuperation from the gas exhaust
