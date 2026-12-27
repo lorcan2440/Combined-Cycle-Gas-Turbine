@@ -9,7 +9,7 @@ import numpy as np
 from CoolProp.CoolProp import PropsSI
 from coolplot import PropertyDiagram
 from coolplot.render.mpl import MatplotlibRenderer
-from scipy.optimize import fsolve
+from scipy.optimize import fsolve, minimize_scalar
 
 
 plt.style.use(r"C:\LibsAndApps\Python config files\proplot_style.mplstyle")
@@ -695,36 +695,111 @@ class CombinedCycleGasTurbine:
         Calculates the attributes:
 
         - `T_pinch`: pinch point temperature difference, in K
+        - `x_pinch`: fraction of total HRSG heat transfer at the pinch point
         - `h_sat_wet`: enthalpy of saturated steam at the economiser outlet (evaporator inlet), in J/kg
         - `h_sat_dry`: enthalpy of dry steam at the evaporator outlet (superheater inlet), in J/kg
         '''
 
         fig, ax = plt.subplots(figsize=(6, 6))
 
-        # draw the gas side
-        ax.plot([0, 1], [self.T_9, self.T_8], "r", label="Gas (flipped)")
-        ax.annotate("9", (0, self.T_9), textcoords="offset points", xytext=(-10, 0), ha="center")
-        ax.annotate("8", (1, self.T_8), textcoords="offset points", xytext=(10, 0), ha="center")
-
-        # draw the steam side
-        x_steam = lambda h_steam: (h_steam - self.h_2) / (self.h_3 - self.h_2)
         T_sat = PropsSI("T", "P", self.p_2, "Q", 0, self.steam_fluid)
         self.h_sat_wet = PropsSI("H", "P", self.p_2, "Q", 0, self.steam_fluid)
         self.h_sat_dry = PropsSI("H", "P", self.p_2, "Q", 1, self.steam_fluid)
-        x_wet = x_steam(self.h_sat_wet)
-        x_dry = x_steam(self.h_sat_dry)
-        ax.plot([0, x_wet, x_dry, 1], [self.T_2, T_sat, T_sat, self.T_3], "b", label="Steam")
+        x_wet = (self.h_sat_wet - self.h_2) / (self.h_3 - self.h_2)
+        x_dry = (self.h_sat_dry - self.h_2) / (self.h_3 - self.h_2)
+
+        x_profile = np.linspace(0.0, 1.0, 1001)
+        x_profile = np.unique(
+            np.concatenate(
+                (x_profile, [x for x in (x_wet, x_dry) if 0.0 < x < 1.0])
+            )
+        )
+        h_gas_profile = self.h_9 + x_profile * (self.h_8 - self.h_9)
+        T_gas_profile = PropsSI(
+            "T", "P", self.p_8, "H", h_gas_profile, self.gas_fluid
+        )
+        h_steam_profile = self.h_2 + x_profile * (self.h_3 - self.h_2)
+        T_steam_profile = np.empty_like(x_profile)
+        two_phase = (x_profile >= x_wet) & (x_profile <= x_dry)
+        single_phase = ~two_phase
+        T_steam_profile[two_phase] = T_sat
+        T_steam_profile[single_phase] = PropsSI(
+            "T",
+            "P",
+            self.p_2,
+            "H",
+            h_steam_profile[single_phase],
+            self.steam_fluid,
+        )
+        T_gas_profile[0], T_gas_profile[-1] = self.T_9, self.T_8
+        T_steam_profile[0], T_steam_profile[-1] = self.T_2, self.T_3
+
+        ax.plot(x_profile, T_gas_profile, "r", label="Gas (flipped)")
+        ax.plot(x_profile, T_steam_profile, "b", label="Steam")
+        ax.annotate("9", (0, self.T_9), textcoords="offset points", xytext=(-10, 0), ha="center")
+        ax.annotate("8", (1, self.T_8), textcoords="offset points", xytext=(10, 0), ha="center")
         ax.annotate("2", (0, self.T_2), textcoords="offset points", xytext=(-10, 0), ha="center")
         ax.annotate("3", (1, self.T_3), textcoords="offset points", xytext=(10, 0), ha="center")
 
-        # calculate pinch point
-        dT_wet = np.interp(x_wet, [0, 1], [self.T_9, self.T_8]) - T_sat
-        if self.dT_hot_hrsg < dT_wet:
-            self.T_pinch = self.dT_hot_hrsg
-            ax.plot([1, 1], [self.T_3, self.T_8], 'g', alpha=0.5, label=f'Pinch point: {self.T_pinch:.2f} K')
-        else:
-            self.T_pinch = dT_wet
-            ax.plot([x_wet, x_wet], [T_sat, T_sat + dT_wet], 'g', alpha=0.5, label=f'Pinch point: {self.T_pinch:.2f} K')
+        def temperature_approach(x):
+            if x <= 0.0:
+                return self.dT_cold_hrsg
+            if x >= 1.0:
+                return self.dT_hot_hrsg
+
+            h_gas = self.h_9 + x * (self.h_8 - self.h_9)
+            T_gas = PropsSI("T", "P", self.p_8, "H", h_gas, self.gas_fluid)
+            h_steam = self.h_2 + x * (self.h_3 - self.h_2)
+            if x_wet <= x <= x_dry:
+                T_steam = T_sat
+            else:
+                T_steam = PropsSI("T", "P", self.p_2, "H", h_steam, self.steam_fluid)
+            return T_gas - T_steam
+
+        delta_T_profile = T_gas_profile - T_steam_profile
+        pinch_candidates = [
+            (float(delta_T_profile[0]), 0.0),
+            (float(delta_T_profile[-1]), 1.0),
+        ]
+        for x in (x_wet, x_dry):
+            if 0.0 <= x <= 1.0:
+                pinch_candidates.append((temperature_approach(float(x)), float(x)))
+
+        local_minima = np.flatnonzero(
+            (delta_T_profile[1:-1] <= delta_T_profile[:-2])
+            & (delta_T_profile[1:-1] <= delta_T_profile[2:])
+            & (
+                (delta_T_profile[1:-1] < delta_T_profile[:-2])
+                | (delta_T_profile[1:-1] < delta_T_profile[2:])
+            )
+        ) + 1
+        for index in local_minima:
+            result = minimize_scalar(
+                temperature_approach,
+                bounds=(x_profile[index - 1], x_profile[index + 1]),
+                method="bounded",
+                options={"xatol": 1e-9},
+            )
+            if not result.success:
+                raise RuntimeError(f"Pinch-point minimisation failed: {result.message}")
+            pinch_candidates.append((float(result.fun), float(result.x)))
+
+        self.T_pinch, self.x_pinch = min(pinch_candidates, key=lambda candidate: candidate[0])
+        h_gas_pinch = self.h_9 + self.x_pinch * (self.h_8 - self.h_9)
+        T_gas_pinch = PropsSI("T", "P", self.p_8, "H", h_gas_pinch, self.gas_fluid)
+        h_steam_pinch = self.h_2 + self.x_pinch * (self.h_3 - self.h_2)
+        T_steam_pinch = (
+            T_sat
+            if x_wet <= self.x_pinch <= x_dry
+            else PropsSI("T", "P", self.p_2, "H", h_steam_pinch, self.steam_fluid)
+        )
+        ax.plot(
+            [self.x_pinch, self.x_pinch],
+            [T_steam_pinch, T_gas_pinch],
+            "g",
+            alpha=0.5,
+            label=f"Pinch point: {self.T_pinch:.2f} K",
+        )
 
         ax.set_xlabel("Proportion of heat transferred, X")
         ax.set_ylabel("Temperature T, K")
